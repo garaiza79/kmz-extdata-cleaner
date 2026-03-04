@@ -229,7 +229,7 @@ with st.expander("ℹ️ ¿Qué es ExtendedData?"):
 # Footer
 st.markdown("""
 <div class="footer">
-    Flō Networks — Herramientas GIS<br>
+    Herramientas GIS<br>
     Hecho con Streamlit
 </div>
 """, unsafe_allow_html=True)
