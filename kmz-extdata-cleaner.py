@@ -72,7 +72,6 @@ st.markdown("""
 def eliminar_extendeddata(root, ns):
     """Elimina todos los bloques <ExtendedData> de un árbol XML."""
     contador = 0
-    # Buscar con y sin namespace
     for tag in [f'{ns}ExtendedData', 'ExtendedData']:
         for parent in root.iter():
             children_to_remove = [child for child in parent if child.tag == tag]
@@ -82,8 +81,20 @@ def eliminar_extendeddata(root, ns):
     return contador
 
 
-def procesar_kml_bytes(kml_bytes):
-    """Procesa un archivo KML (bytes) y retorna los bytes limpios + contador."""
+def eliminar_descriptions(root, ns):
+    """Elimina todos los bloques <description> de Placemarks."""
+    contador = 0
+    for tag in [f'{ns}description', 'description']:
+        for parent in root.iter():
+            children_to_remove = [child for child in parent if child.tag == tag]
+            for child in children_to_remove:
+                parent.remove(child)
+                contador += 1
+    return contador
+
+
+def procesar_kml_bytes(kml_bytes, remove_descriptions=False):
+    """Procesa un archivo KML (bytes) y retorna los bytes limpios + contadores."""
     tree = ET.parse(io.BytesIO(kml_bytes))
     root = tree.getroot()
 
@@ -92,17 +103,21 @@ def procesar_kml_bytes(kml_bytes):
     if root.tag.startswith('{'):
         ns = root.tag.split('}')[0] + '}'
 
-    contador = eliminar_extendeddata(root, ns)
+    ext_count = eliminar_extendeddata(root, ns)
+    desc_count = 0
+    if remove_descriptions:
+        desc_count = eliminar_descriptions(root, ns)
 
     # Escribir a bytes
     output = io.BytesIO()
     tree.write(output, xml_declaration=True, encoding='UTF-8')
-    return output.getvalue(), contador
+    return output.getvalue(), ext_count, desc_count
 
 
-def procesar_kmz(kmz_bytes):
-    """Procesa un archivo KMZ (bytes) y retorna los bytes limpios + contador."""
-    total_eliminados = 0
+def procesar_kmz(kmz_bytes, remove_descriptions=False):
+    """Procesa un archivo KMZ (bytes) y retorna los bytes limpios + contadores."""
+    total_ext = 0
+    total_desc = 0
 
     with tempfile.TemporaryDirectory() as carpeta_temp:
         # Extraer KMZ
@@ -117,8 +132,10 @@ def procesar_kmz(kmz_bytes):
                     with open(ruta_kml, 'rb') as f:
                         kml_bytes_content = f.read()
 
-                    kml_limpio, contador = procesar_kml_bytes(kml_bytes_content)
-                    total_eliminados += contador
+                    kml_limpio, ext_count, desc_count = procesar_kml_bytes(
+                        kml_bytes_content, remove_descriptions)
+                    total_ext += ext_count
+                    total_desc += desc_count
 
                     with open(ruta_kml, 'wb') as f:
                         f.write(kml_limpio)
@@ -132,16 +149,16 @@ def procesar_kmz(kmz_bytes):
                     ruta_en_zip = os.path.relpath(ruta_completa, carpeta_temp)
                     zip_out.write(ruta_completa, ruta_en_zip)
 
-        return output_kmz.getvalue(), total_eliminados
+        return output_kmz.getvalue(), total_ext, total_desc
 
 
 # ─── Interfaz principal ───
 
 st.markdown("""
 <div class="main-header">
-    <h1>🗺️ KMZ ExtendedData Cleaner</h1>
-    <p>Elimina los bloques <code>&lt;ExtendedData&gt;</code> de archivos KML y KMZ<br>
-    para limpiar los popups de tablas no deseadas en Google Earth.</p>
+    <h1>🗺️ KMZ Data Cleaner</h1>
+    <p>Elimina <code>&lt;ExtendedData&gt;</code> y <code>&lt;description&gt;</code> de archivos KML y KMZ<br>
+    para limpiar los popups no deseados en Google Earth.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -160,31 +177,48 @@ if uploaded_file is not None:
 
     st.info(f"📄 **{file_name}** — {file_size_kb:.1f} KB")
 
+    # Opciones
+    remove_descriptions = st.checkbox(
+        "🧹 También eliminar todas las descripciones (`<description>`)",
+        value=True,
+        help="Remueve el contenido del popup que aparece al hacer clic en líneas o puntos"
+    )
+
     # Botón de procesar
-    if st.button("🧹 Eliminar ExtendedData", type="primary", use_container_width=True):
+    if st.button("🧹 Limpiar archivo", type="primary", use_container_width=True):
         with st.spinner("Procesando archivo..."):
             try:
                 if extension == '.kml':
-                    resultado_bytes, total = procesar_kml_bytes(file_bytes)
-                    nombre_salida = file_name.replace('.kml', '_sin_extdata.kml')
+                    resultado_bytes, total_ext, total_desc = procesar_kml_bytes(
+                        file_bytes, remove_descriptions)
+                    nombre_salida = file_name.replace('.kml', '_limpio.kml')
                     mime_type = "application/vnd.google-earth.kml+xml"
                 elif extension == '.kmz':
-                    resultado_bytes, total = procesar_kmz(file_bytes)
-                    nombre_salida = file_name.replace('.kmz', '_sin_extdata.kmz')
+                    resultado_bytes, total_ext, total_desc = procesar_kmz(
+                        file_bytes, remove_descriptions)
+                    nombre_salida = file_name.replace('.kmz', '_limpio.kmz')
                     mime_type = "application/vnd.google-earth.kmz"
                 else:
                     st.error("Formato no soportado. Usa .kml o .kmz")
                     st.stop()
+
+                total = total_ext + total_desc
 
                 # Mostrar resultados
                 if total > 0:
                     resultado_size_kb = len(resultado_bytes) / 1024
                     reduccion = ((file_size_kb - resultado_size_kb) / file_size_kb) * 100 if file_size_kb > 0 else 0
 
+                    detalle = ""
+                    if total_ext > 0:
+                        detalle += f"🗑️ <strong>{total_ext}</strong> bloques ExtendedData eliminados<br>"
+                    if total_desc > 0:
+                        detalle += f"🗑️ <strong>{total_desc}</strong> descripciones eliminadas<br>"
+
                     st.markdown(f"""
                     <div class="result-card">
                         <strong>✅ Proceso completado</strong><br>
-                        Se eliminaron <strong>{total}</strong> bloques de ExtendedData.<br>
+                        {detalle}
                         Tamaño: {file_size_kb:.1f} KB → {resultado_size_kb:.1f} KB
                         ({reduccion:.1f}% de reducción)
                     </div>
@@ -200,8 +234,8 @@ if uploaded_file is not None:
                 else:
                     st.markdown("""
                     <div class="result-card-warning">
-                        <strong>ℹ️ No se encontraron bloques ExtendedData</strong><br>
-                        El archivo ya está limpio o no contiene datos extendidos.
+                        <strong>ℹ️ No se encontraron bloques para eliminar</strong><br>
+                        El archivo ya está limpio.
                     </div>
                     """, unsafe_allow_html=True)
 
@@ -213,23 +247,26 @@ if uploaded_file is not None:
                 st.error(f"Error inesperado: {e}")
 
 # ─── Sección informativa ───
-with st.expander("ℹ️ ¿Qué es ExtendedData?"):
+with st.expander("ℹ️ ¿Qué limpia esta herramienta?"):
     st.markdown("""
-    Cuando exportas datos desde QGIS, MapInfo u otros programas GIS, los archivos 
-    KML/KMZ pueden incluir bloques `<ExtendedData>` con atributos de la tabla 
-    de datos original.
-
-    En Google Earth, esto genera una **tabla popup** que aparece al hacer clic 
+    **ExtendedData** — Cuando exportas datos desde QGIS, MapInfo u otros programas GIS, 
+    los archivos KML/KMZ pueden incluir bloques `<ExtendedData>` con atributos de la tabla 
+    de datos original. En Google Earth, esto genera una **tabla popup** al hacer clic 
     en un elemento, mostrando campos como "name", "folder", "strands", etc.
 
-    Esta herramienta **elimina esos bloques** para que los popups queden limpios, 
-    conservando la geometría y los estilos del archivo original.
+    **Description** — El bloque `<description>` contiene texto o HTML que aparece en el 
+    popup al hacer clic en cualquier línea o punto. Puede incluir tablas, enlaces o texto 
+    que no necesitas ver.
+
+    Esta herramienta **elimina ambos bloques** para que al hacer clic en un elemento 
+    en Google Earth no se muestre ningún dato, conservando la geometría y los estilos 
+    del archivo original.
     """)
 
 # Footer
 st.markdown("""
 <div class="footer">
-    Herramientas GIS<br>
+    Gibran Araiza — Herramientas GIS<br>
     Hecho con Streamlit
 </div>
 """, unsafe_allow_html=True)
